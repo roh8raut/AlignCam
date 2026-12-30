@@ -21,8 +21,11 @@ enum CameraError: LocalizedError {
 /// Session work runs on `sessionQueue`, frame work on `videoQueue`; published values are set on main.
 final class CameraService: NSObject, ObservableObject, @unchecked Sendable {
     enum Status { case starting, ready, denied, unavailable }
+    enum Mode { case photo, video }
 
     @Published private(set) var status: Status = .starting
+    @Published private(set) var mode: Mode = .photo
+    @Published private(set) var recordingSince: Date?
     /// Display zoom: 1 = main wide lens, 0.5 = ultra-wide.
     @Published private(set) var zoom: CGFloat = 1
     @Published private(set) var minZoom: CGFloat = 1
@@ -36,6 +39,9 @@ final class CameraService: NSObject, ObservableObject, @unchecked Sendable {
     private let videoQueue = DispatchQueue(label: "aligncam.video")
     private let photoOutput = AVCapturePhotoOutput()
     private let videoOutput = AVCaptureVideoDataOutput()
+    private let movieOutput = AVCaptureMovieFileOutput()
+    private var audioInput: AVCaptureDeviceInput?
+    private var recordHandler: ((Result<URL, Error>) -> Void)?
     private var device: AVCaptureDevice?
     private var baseFactor: CGFloat = 1
     private var rotation: AVCaptureDevice.RotationCoordinator?
@@ -192,6 +198,76 @@ final class CameraService: NSObject, ObservableObject, @unchecked Sendable {
         return ciContext.jpegRepresentation(of: scaled, colorSpace: srgb, options: [quality: 0.7])
     }
 
+    // MARK: Video
+
+    /// Photo mode: 4:3 photo preset. Video mode: 16:9 1080p with sound, so the viewfinder becomes 9:16.
+    func setMode(_ newMode: Mode) {
+        guard newMode != mode, recordingSince == nil else { return }
+        mode = newMode
+        let configure = { (withAudio: Bool) in
+            self.sessionQueue.async { self.applyMode(newMode, withAudio: withAudio) }
+        }
+        if newMode == .video, AVCaptureDevice.authorizationStatus(for: .audio) == .notDetermined {
+            AVCaptureDevice.requestAccess(for: .audio) { configure($0) }
+        } else {
+            configure(AVCaptureDevice.authorizationStatus(for: .audio) == .authorized)
+        }
+    }
+
+    private func applyMode(_ mode: Mode, withAudio: Bool) {
+        guard configured else { return }
+        session.beginConfiguration()
+        if mode == .video {
+            if session.canSetSessionPreset(.high) { session.sessionPreset = .high }
+            if !session.outputs.contains(movieOutput), session.canAddOutput(movieOutput) { session.addOutput(movieOutput) }
+            if withAudio, audioInput == nil, let mic = AVCaptureDevice.default(for: .audio),
+               let input = try? AVCaptureDeviceInput(device: mic), session.canAddInput(input) {
+                session.addInput(input)
+                audioInput = input
+            }
+            if let c = movieOutput.connection(with: .video), c.isVideoStabilizationSupported {
+                c.preferredVideoStabilizationMode = .auto
+            }
+        } else {
+            session.removeOutput(movieOutput)
+            if let audioInput { session.removeInput(audioInput) }
+            audioInput = nil
+            session.sessionPreset = .photo
+        }
+        if let c = videoOutput.connection(with: .video), c.isVideoRotationAngleSupported(90) { c.videoRotationAngle = 90 }
+        session.commitConfiguration()
+    }
+
+    func startRecording(_ done: @escaping (Result<URL, Error>) -> Void) {
+        sessionQueue.async {
+            guard self.session.isRunning, self.session.outputs.contains(self.movieOutput), !self.movieOutput.isRecording else { return }
+            if let c = self.movieOutput.connection(with: .video), let angle = self.rotation?.videoRotationAngleForHorizonLevelCapture,
+               c.isVideoRotationAngleSupported(angle) {
+                c.videoRotationAngle = angle
+            }
+            let url = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString).appendingPathExtension("mov")
+            self.recordHandler = done
+            self.movieOutput.startRecording(to: url, recordingDelegate: self)
+            self.main { self.recordingSince = Date() }
+        }
+    }
+
+    func stopRecording() {
+        sessionQueue.async { if self.movieOutput.isRecording { self.movieOutput.stopRecording() } }
+    }
+
+    /// Moves the recorded file into the Camera Roll with add-only permission.
+    static func saveVideo(_ url: URL) async throws {
+        defer { try? FileManager.default.removeItem(at: url) }
+        let status = await PHPhotoLibrary.requestAuthorization(for: .addOnly)
+        guard status == .authorized || status == .limited else { throw CameraError.photoDenied }
+        try await PHPhotoLibrary.shared().performChanges {
+            let options = PHAssetResourceCreationOptions()
+            options.shouldMoveFile = true
+            PHAssetCreationRequest.forAsset().addResource(with: .video, fileURL: url, options: options)
+        }
+    }
+
     // MARK: Photo
 
     func capturePhoto(_ done: @escaping (Result<Data, Error>) -> Void) {
@@ -251,6 +327,24 @@ extension CameraService: AVCaptureVideoDataOutputSampleBufferDelegate {
         main {
             self.trackedSubject = lost ? nil : rect
             self.trackingLost = lost
+        }
+    }
+}
+
+extension CameraService: AVCaptureFileOutputRecordingDelegate {
+    func fileOutput(_ output: AVCaptureFileOutput, didFinishRecordingTo outputFileURL: URL,
+                    from connections: [AVCaptureConnection], error: Error?) {
+        let handler = recordHandler
+        recordHandler = nil
+        // A stop caused by backgrounding or a full disk still leaves a usable file.
+        var saved = error == nil
+        if let ns = error as NSError?, let finished = ns.userInfo[AVErrorRecordingSuccessfullyFinishedKey] as? Bool {
+            saved = finished
+        }
+        let result: Result<URL, Error> = saved ? .success(outputFileURL) : .failure(error ?? CameraError.captureFailed)
+        main {
+            self.recordingSince = nil
+            handler?(result)
         }
     }
 }

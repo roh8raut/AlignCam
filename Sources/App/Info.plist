@@ -41,6 +41,8 @@
 	</dict>
 	<key>NSCameraUsageDescription</key>
 	<string>AlignCam uses the camera to show the live view and suggest better framing.</string>
+	<key>NSMicrophoneUsageDescription</key>
+	<string>AlignCam records sound with your videos.</string>
 	<key>NSPhotoLibraryAddUsageDescription</key>
 	<string>AlignCam saves the photos you take to your Camera Roll.</string>
 </dict>

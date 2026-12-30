@@ -47,7 +47,7 @@ struct SettingsSheet: View {
                 } header: {
                     Text("Model")
                 } footer: {
-                    Text("Flash models answer in 1–3 s. Pro models give better advice but are slower.")
+                    Text("Default gemini-helium: fast and on the free tier. gemini-3.5-flash-lite is fastest; gemini-4-neon and gemini-4-carbon give the best advice but are slower.")
                 }
             }
             .navigationTitle("Settings")

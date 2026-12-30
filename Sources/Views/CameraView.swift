@@ -60,6 +60,7 @@ struct CameraView: View {
             instructionBlock
             Spacer(minLength: 0)
             zoomRow
+            modePicker
             controls
         }
         .overlay(alignment: .top) { bannerView }
@@ -121,8 +122,22 @@ struct CameraView: View {
                     .onEnded { _ in pinchStart = nil }
             )
         }
-        .aspectRatio(3.0 / 4.0, contentMode: .fit)
+        .aspectRatio(camera.mode == .video ? 9.0 / 16.0 : 3.0 / 4.0, contentMode: .fit)
         .clipped()
+        .overlay(alignment: .top) { recordingTimer }
+    }
+
+    @ViewBuilder private var recordingTimer: some View {
+        if let since = camera.recordingSince {
+            TimelineView(.periodic(from: since, by: 1)) { context in
+                let s = max(0, Int(context.date.timeIntervalSince(since)))
+                Text(String(format: "● %02d:%02d", s / 60, s % 60))
+                    .font(.footnote.monospacedDigit().weight(.semibold))
+                    .padding(.horizontal, 10).padding(.vertical, 4)
+                    .background(Color.red, in: Capsule())
+                    .padding(.top, 8)
+            }
+        }
     }
 
     private var instructionBlock: some View {
@@ -173,6 +188,25 @@ struct CameraView: View {
         [0.5, 1, 2, 3].filter { $0 >= camera.minZoom - 0.01 && $0 <= camera.maxZoom + 0.01 }
     }
 
+    private var modePicker: some View {
+        HStack(spacing: 24) {
+            ForEach([CameraService.Mode.photo, .video], id: \.self) { m in
+                Button {
+                    // The old suggestion was for the other aspect ratio.
+                    coach.clear(camera: camera)
+                    camera.setMode(m)
+                } label: {
+                    Text(m == .photo ? "PHOTO" : "VIDEO")
+                        .font(.caption.weight(.semibold))
+                        .tracking(1)
+                        .foregroundStyle(camera.mode == m ? .yellow : .white.opacity(0.7))
+                }
+            }
+        }
+        .disabled(camera.recordingSince != nil)
+        .padding(.bottom, 10)
+    }
+
     private var controls: some View {
         HStack {
             Button {
@@ -188,13 +222,21 @@ struct CameraView: View {
 
             Spacer()
 
-            Button(action: shoot) {
+            Button(action: shutter) {
                 ZStack {
                     Circle().stroke(isReady ? Color.green : .white, lineWidth: 4).frame(width: 76, height: 76)
-                    Circle().fill(.white).frame(width: 62, height: 62)
+                    if camera.mode == .photo {
+                        Circle().fill(.white).frame(width: 62, height: 62)
+                    } else {
+                        let recording = camera.recordingSince != nil
+                        RoundedRectangle(cornerRadius: recording ? 6 : 31)
+                            .fill(.red)
+                            .frame(width: recording ? 30 : 62, height: recording ? 30 : 62)
+                            .animation(.easeInOut(duration: 0.2), value: recording)
+                    }
                 }
             }
-            .accessibilityLabel("Take photo")
+            .accessibilityLabel(camera.mode == .photo ? "Take photo" : (camera.recordingSince == nil ? "Start recording" : "Stop recording"))
 
             Spacer()
 
@@ -247,6 +289,25 @@ struct CameraView: View {
     private func activate(_ on: Bool) {
         UIApplication.shared.isIdleTimerDisabled = on
         if on { camera.start(); motion.start() } else { camera.stop(); motion.stop() }
+    }
+
+    private func shutter() {
+        guard camera.mode == .video else { return shoot() }
+        if camera.recordingSince != nil { camera.stopRecording(); return }
+        shots += 1
+        camera.startRecording { result in
+            shots += 1
+            switch result {
+            case .success(let url):
+                Task {
+                    do { try await CameraService.saveVideo(url) } catch {
+                        banner = (error as? LocalizedError)?.errorDescription ?? error.localizedDescription
+                    }
+                }
+            case .failure(let error):
+                banner = error.localizedDescription
+            }
+        }
     }
 
     private func shoot() {

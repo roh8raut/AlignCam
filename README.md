@@ -1,19 +1,19 @@
 # AlignCam
 
-An iPhone camera that tells you how to frame the shot. Point it at anything, tap **Scan**, and Gemini picks the best shot. The app draws the target frame on the live view and tells you which way to move the phone and how far to zoom. When the frame lines up and the phone is level, the frame turns green and the phone taps. Press the shutter to save the photo to your Camera Roll.
+An iPhone camera that tells you how to frame the shot. Point it at anything, tap **Scan**, and Gemini picks the best shot. The app draws the target frame on the live view and tells you which way to move the phone and how far to zoom. When the frame lines up and the phone is level, the frame turns green and the phone taps. Press the shutter to save the photo to your Camera Roll, or switch to **VIDEO** and record a clip with the guide still on screen.
 
 - SwiftUI, iOS 17+, iPhone only. Apple frameworks only, no third-party code.
 - Gemini is called **only when you tap Scan**. After a scan, Apple Vision tracks the subject on the phone, so the frame follows the scene with no further network calls.
 
 ## How it works
 
-1. **Scan** sends one 768 px JPEG to Gemini `generateContent`. Gemini returns the subject box, the ideal 3:4 frame, the shot name, a tip and a composition guide (thirds, golden, diagonal, center or symmetry).
+1. **Scan** sends one 768 px JPEG to Gemini `generateContent`. Gemini returns the subject box, the ideal frame (3:4 in photo mode, 9:16 in video mode), the shot name, a tip and a composition guide (thirds, golden, diagonal, center or symmetry).
 2. `VNTrackObjectRequest` tracks the subject at about 10 fps. The target frame moves and scales with it.
 3. `Guidance.compute` turns the target frame into one instruction: zoom out, move or tilt, zoom in, or "take the shot". **Zoom to N×** applies the zoom for you.
 
 ## Get a Gemini API key
 
-A Gemini app subscription (Plus, Advanced or Pro) does **not** include API access. Create a free key at <https://aistudio.google.com/apikey>. In the app, open **Settings** (gear), paste the key and tap **Load models** to pick any model your key can use. The default is `gemini-2.5-flash`. The key is stored in the iOS Keychain on the phone only.
+A Gemini app subscription (Plus, Advanced or Pro) does **not** include API access. Create a free key at <https://aistudio.google.com/apikey>. In the app, open **Settings** (gear), paste the key and tap **Load models** to pick any model your key can use. The default is `gemini-helium` (fast, free tier). `gemini-3.5-flash-lite` is the fastest; `gemini-4-neon` and `gemini-4-carbon` give the best advice but are slower. The key is stored in the iOS Keychain on the phone only.
 
 ## Build the .ipa with Codemagic (no Xcode needed)
 
