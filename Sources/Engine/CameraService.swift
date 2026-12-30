@@ -1,0 +1,268 @@
+import AVFoundation
+import CoreImage
+import Foundation
+import ImageIO
+import Photos
+import Vision
+
+enum CameraError: LocalizedError {
+    case noFrame, photoDenied, captureFailed
+
+    var errorDescription: String? {
+        switch self {
+        case .noFrame: return "No camera frame available."
+        case .photoDenied: return "Allow AlignCam to add photos in Settings > Privacy > Photos."
+        case .captureFailed: return "The photo could not be captured."
+        }
+    }
+}
+
+/// Owns the capture session, zoom/focus, the Scan snapshot, on-device subject tracking and photo capture.
+/// Session work runs on `sessionQueue`, frame work on `videoQueue`; published values are set on main.
+final class CameraService: NSObject, ObservableObject, @unchecked Sendable {
+    enum Status { case starting, ready, denied, unavailable }
+
+    @Published private(set) var status: Status = .starting
+    /// Display zoom: 1 = main wide lens, 0.5 = ultra-wide.
+    @Published private(set) var zoom: CGFloat = 1
+    @Published private(set) var minZoom: CGFloat = 1
+    @Published private(set) var maxZoom: CGFloat = 1
+    /// Tracked subject, normalized to the viewfinder, origin top-left.
+    @Published private(set) var trackedSubject: CGRect?
+    @Published private(set) var trackingLost = false
+
+    let session = AVCaptureSession()
+    private let sessionQueue = DispatchQueue(label: "aligncam.session")
+    private let videoQueue = DispatchQueue(label: "aligncam.video")
+    private let photoOutput = AVCapturePhotoOutput()
+    private let videoOutput = AVCaptureVideoDataOutput()
+    private var device: AVCaptureDevice?
+    private var baseFactor: CGFloat = 1
+    private var rotation: AVCaptureDevice.RotationCoordinator?
+    private var configured = false
+    private var photoHandler: ((Result<Data, Error>) -> Void)?
+
+    // videoQueue state
+    private let ciContext = CIContext()
+    private var sequence = VNSequenceRequestHandler()
+    private var trackRequest: VNTrackObjectRequest?
+    private var lastTrack = CMTime.zero
+    private var lowConfidence = 0
+    private var snapshotHandler: ((Data?) -> Void)?
+
+    // MARK: Session
+
+    func start() {
+        switch AVCaptureDevice.authorizationStatus(for: .video) {
+        case .authorized:
+            sessionQueue.async { self.configureAndRun() }
+        case .notDetermined:
+            AVCaptureDevice.requestAccess(for: .video) { ok in
+                if ok { self.sessionQueue.async { self.configureAndRun() } } else { self.main { self.status = .denied } }
+            }
+        default:
+            main { self.status = .denied }
+        }
+    }
+
+    func stop() {
+        sessionQueue.async { if self.session.isRunning { self.session.stopRunning() } }
+    }
+
+    private func configureAndRun() {
+        if !configured {
+            // Virtual multi-lens devices give one continuous zoom range starting at the ultra-wide.
+            let types: [AVCaptureDevice.DeviceType] = [.builtInTripleCamera, .builtInDualWideCamera, .builtInWideAngleCamera]
+            guard let dev = types.lazy.compactMap({ AVCaptureDevice.default($0, for: .video, position: .back) }).first,
+                  let input = try? AVCaptureDeviceInput(device: dev)
+            else { main { self.status = .unavailable }; return }
+
+            session.beginConfiguration()
+            session.sessionPreset = .photo
+            if session.canAddInput(input) { session.addInput(input) }
+            if session.canAddOutput(photoOutput) { session.addOutput(photoOutput) }
+            videoOutput.alwaysDiscardsLateVideoFrames = true
+            videoOutput.setSampleBufferDelegate(self, queue: videoQueue)
+            if session.canAddOutput(videoOutput) { session.addOutput(videoOutput) }
+            // Portrait buffers, so Vision and Gemini see the same image as the viewfinder.
+            if let c = videoOutput.connection(with: .video), c.isVideoRotationAngleSupported(90) { c.videoRotationAngle = 90 }
+            photoOutput.maxPhotoQualityPrioritization = .balanced
+            session.commitConfiguration()
+
+            if dev.isVirtualDevice, let first = dev.virtualDeviceSwitchOverVideoZoomFactors.first {
+                baseFactor = CGFloat(truncating: first)
+            }
+            if (try? dev.lockForConfiguration()) != nil {
+                dev.videoZoomFactor = max(dev.minAvailableVideoZoomFactor, min(baseFactor, dev.maxAvailableVideoZoomFactor))
+                dev.unlockForConfiguration()
+            }
+            device = dev
+            rotation = AVCaptureDevice.RotationCoordinator(device: dev, previewLayer: nil)
+            configured = true
+            let lo = dev.minAvailableVideoZoomFactor / baseFactor
+            let hi = min(dev.maxAvailableVideoZoomFactor, baseFactor * 10) / baseFactor
+            let z = dev.videoZoomFactor / baseFactor
+            main { self.minZoom = lo; self.maxZoom = hi; self.zoom = z }
+        }
+        if !session.isRunning { session.startRunning() }
+        main { self.status = .ready }
+    }
+
+    // MARK: Zoom and focus
+
+    func setZoom(_ display: CGFloat, animated: Bool = false) {
+        sessionQueue.async {
+            guard let d = self.device, (try? d.lockForConfiguration()) != nil else { return }
+            let f = max(d.minAvailableVideoZoomFactor, min(display * self.baseFactor, d.maxAvailableVideoZoomFactor))
+            if animated { d.ramp(toVideoZoomFactor: f, withRate: 6) } else { d.videoZoomFactor = f }
+            d.unlockForConfiguration()
+            let z = f / self.baseFactor
+            self.main { self.zoom = z }
+        }
+    }
+
+    /// `point` is normalized to the viewfinder, origin top-left.
+    func focus(at point: CGPoint) {
+        // Sensor space is landscape; the portrait view is rotated 90° from it.
+        let p = CGPoint(x: point.y, y: 1 - point.x)
+        sessionQueue.async {
+            guard let d = self.device, (try? d.lockForConfiguration()) != nil else { return }
+            if d.isFocusPointOfInterestSupported, d.isFocusModeSupported(.continuousAutoFocus) {
+                d.focusPointOfInterest = p
+                d.focusMode = .continuousAutoFocus
+            }
+            if d.isExposurePointOfInterestSupported, d.isExposureModeSupported(.continuousAutoExposure) {
+                d.exposurePointOfInterest = p
+                d.exposureMode = .continuousAutoExposure
+            }
+            d.unlockForConfiguration()
+        }
+    }
+
+    // MARK: Scan snapshot and tracking
+
+    /// Small JPEG (768 px wide, quality 0.7) of the next frame, for Gemini.
+    func snapshotJPEG() async throws -> Data {
+        try await withCheckedThrowingContinuation { (cont: CheckedContinuation<Data, Error>) in
+            videoQueue.async {
+                self.snapshotHandler = { data in
+                    if let data { cont.resume(returning: data) } else { cont.resume(throwing: CameraError.noFrame) }
+                }
+            }
+            videoQueue.asyncAfter(deadline: .now() + 2) {
+                guard let h = self.snapshotHandler else { return }
+                self.snapshotHandler = nil
+                h(nil)
+            }
+        }
+    }
+
+    /// Starts Vision tracking of `rect` (normalized, origin top-left).
+    func startTracking(_ rect: CGRect) {
+        videoQueue.async {
+            let box = CGRect(x: rect.minX, y: 1 - rect.maxY, width: rect.width, height: rect.height)
+                .intersection(CGRect(x: 0, y: 0, width: 1, height: 1))
+            guard !box.isNull, box.width > 0.01, box.height > 0.01 else {
+                self.main { self.trackedSubject = nil; self.trackingLost = true }
+                return
+            }
+            let req = VNTrackObjectRequest(detectedObjectObservation: VNDetectedObjectObservation(boundingBox: box))
+            req.trackingLevel = .accurate
+            self.sequence = VNSequenceRequestHandler()
+            self.trackRequest = req
+            self.lowConfidence = 0
+            self.lastTrack = .zero
+            self.main { self.trackedSubject = rect; self.trackingLost = false }
+        }
+    }
+
+    func stopTracking() {
+        videoQueue.async {
+            self.trackRequest = nil
+            self.main { self.trackedSubject = nil; self.trackingLost = false }
+        }
+    }
+
+    private func makeJPEG(_ buffer: CVPixelBuffer) -> Data? {
+        let image = CIImage(cvPixelBuffer: buffer)
+        let scale = 768 / max(image.extent.width, 1)
+        let scaled = image.transformed(by: CGAffineTransform(scaleX: scale, y: scale))
+        guard let srgb = CGColorSpace(name: CGColorSpace.sRGB) else { return nil }
+        let quality = CIImageRepresentationOption(rawValue: kCGImageDestinationLossyCompressionQuality as String)
+        return ciContext.jpegRepresentation(of: scaled, colorSpace: srgb, options: [quality: 0.7])
+    }
+
+    // MARK: Photo
+
+    func capturePhoto(_ done: @escaping (Result<Data, Error>) -> Void) {
+        sessionQueue.async {
+            guard self.session.isRunning, self.photoHandler == nil else { return }
+            if let c = self.photoOutput.connection(with: .video), let angle = self.rotation?.videoRotationAngleForHorizonLevelCapture,
+               c.isVideoRotationAngleSupported(angle) {
+                c.videoRotationAngle = angle
+            }
+            let settings = self.photoOutput.availablePhotoCodecTypes.contains(.hevc)
+                ? AVCapturePhotoSettings(format: [AVVideoCodecKey: AVVideoCodecType.hevc])
+                : AVCapturePhotoSettings()
+            settings.photoQualityPrioritization = .balanced
+            self.photoHandler = done
+            self.photoOutput.capturePhoto(with: settings, delegate: self)
+        }
+    }
+
+    /// Saves to the Camera Roll with add-only permission.
+    static func save(_ data: Data) async throws {
+        let status = await PHPhotoLibrary.requestAuthorization(for: .addOnly)
+        guard status == .authorized || status == .limited else { throw CameraError.photoDenied }
+        try await PHPhotoLibrary.shared().performChanges {
+            PHAssetCreationRequest.forAsset().addResource(with: .photo, data: data, options: nil)
+        }
+    }
+
+    private func main(_ block: @escaping () -> Void) {
+        DispatchQueue.main.async(execute: block)
+    }
+}
+
+extension CameraService: AVCaptureVideoDataOutputSampleBufferDelegate {
+    func captureOutput(_ output: AVCaptureOutput, didOutput sampleBuffer: CMSampleBuffer, from connection: AVCaptureConnection) {
+        guard let buffer = CMSampleBufferGetImageBuffer(sampleBuffer) else { return }
+
+        if let handler = snapshotHandler {
+            snapshotHandler = nil
+            handler(makeJPEG(buffer))
+        }
+
+        // Track at ~10 fps to save battery.
+        guard let req = trackRequest else { return }
+        let t = CMSampleBufferGetPresentationTimeStamp(sampleBuffer)
+        guard CMTimeGetSeconds(CMTimeSubtract(t, lastTrack)) >= 0.1 else { return }
+        lastTrack = t
+
+        guard (try? sequence.perform([req], on: buffer, orientation: .up)) != nil,
+              let obs = req.results?.first as? VNDetectedObjectObservation
+        else { lowConfidence += 1; return }
+        req.inputObservation = obs
+        lowConfidence = obs.confidence < 0.3 ? lowConfidence + 1 : 0
+        let lost = lowConfidence >= 5
+        if lost { trackRequest = nil }
+        let b = obs.boundingBox
+        let rect = CGRect(x: b.minX, y: 1 - b.maxY, width: b.width, height: b.height)
+        main {
+            self.trackedSubject = lost ? nil : rect
+            self.trackingLost = lost
+        }
+    }
+}
+
+extension CameraService: AVCapturePhotoCaptureDelegate {
+    func photoOutput(_ output: AVCapturePhotoOutput, didFinishProcessingPhoto photo: AVCapturePhoto, error: Error?) {
+        let handler = photoHandler
+        photoHandler = nil
+        let result: Result<Data, Error>
+        if let error { result = .failure(error) } else if let data = photo.fileDataRepresentation() { result = .success(data) } else {
+            result = .failure(CameraError.captureFailed)
+        }
+        main { handler?(result) }
+    }
+}

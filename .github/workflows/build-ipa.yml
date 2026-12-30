@@ -1,0 +1,46 @@
+name: Build unsigned IPA
+
+# Backup builder. Codemagic (codemagic.yaml) builds on every push; run this one manually from the Actions tab.
+on:
+  workflow_dispatch:
+
+concurrency:
+  group: build-ipa-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build:
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Xcode version
+        run: xcodebuild -version
+
+      - name: Install XcodeGen
+        run: command -v xcodegen >/dev/null || brew install xcodegen
+
+      - name: Generate project
+        run: xcodegen generate
+
+      - name: Build (unsigned, Release)
+        run: |
+          xcodebuild -project AlignCam.xcodeproj -scheme AlignCam \
+            -configuration Release -sdk iphoneos -derivedDataPath build \
+            CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO CODE_SIGNING_IDENTITY="" \
+            build
+
+      - name: Package IPA
+        run: |
+          APP="build/Build/Products/Release-iphoneos/AlignCam.app"
+          test -d "$APP" || { echo "::error::$APP not found"; exit 1; }
+          rm -rf "$APP/_CodeSignature" "$APP/embedded.mobileprovision"
+          rm -rf Payload && mkdir Payload
+          cp -R "$APP" Payload/
+          zip -qry AlignCam-unsigned.ipa Payload
+          ls -lh AlignCam-unsigned.ipa
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: AlignCam-unsigned.ipa
+          path: AlignCam-unsigned.ipa
