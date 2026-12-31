@@ -5,23 +5,41 @@ import UIKit
 /// Live camera preview, filling a 3:4 container exactly (the buffers are 4:3, so nothing is cropped).
 struct CameraPreview: UIViewRepresentable {
     let session: AVCaptureSession
+    let service: CameraService
+    /// True while a filter is on, so filtered frames cover the raw preview.
+    let filtering: Bool
 
     func makeUIView(context: Context) -> PreviewUIView {
         let view = PreviewUIView()
         view.previewLayer.session = session
         view.previewLayer.videoGravity = .resizeAspectFill
+        service.filterLayer = view.filterLayer
         return view
     }
 
-    func updateUIView(_ uiView: PreviewUIView, context: Context) {}
+    func updateUIView(_ uiView: PreviewUIView, context: Context) {
+        uiView.filterLayer.isHidden = !filtering
+    }
 }
 
 final class PreviewUIView: UIView {
     override class var layerClass: AnyClass { AVCaptureVideoPreviewLayer.self }
     var previewLayer: AVCaptureVideoPreviewLayer { layer as! AVCaptureVideoPreviewLayer }
+    let filterLayer = CALayer()
+
+    override init(frame: CGRect) {
+        super.init(frame: frame)
+        filterLayer.contentsGravity = .resizeAspectFill
+        filterLayer.masksToBounds = true
+        filterLayer.isHidden = true
+        layer.addSublayer(filterLayer)
+    }
+
+    required init?(coder: NSCoder) { fatalError("init(coder:) is not used") }
 
     override func layoutSubviews() {
         super.layoutSubviews()
+        filterLayer.frame = bounds
         if let c = previewLayer.connection, c.videoRotationAngle != 90, c.isVideoRotationAngleSupported(90) {
             c.videoRotationAngle = 90
         }
@@ -48,7 +66,7 @@ struct GuideOverlay: View {
 
             ctx.stroke(Path(roundedRect: r, cornerRadius: 4), with: .color(color),
                        style: StrokeStyle(lineWidth: 2, dash: guidance.aligned ? [] : [8, 6]))
-            ctx.stroke(guidePath(in: r), with: .color(color.opacity(0.55)), lineWidth: 1)
+            ctx.stroke(guide.path(in: r), with: .color(color.opacity(0.55)), lineWidth: 1)
 
             if !guidance.aligned {
                 var arrow = Path()
@@ -71,12 +89,15 @@ struct GuideOverlay: View {
         .allowsHitTesting(false)
         .animation(.easeOut(duration: 0.15), value: guidance)
     }
+}
 
-    private func guidePath(in r: CGRect) -> Path {
+extension GuideKind {
+    /// Composition lines for this guide inside `r`.
+    func path(in r: CGRect) -> Path {
         var p = Path()
         func v(_ f: CGFloat) { p.move(to: CGPoint(x: r.minX + r.width * f, y: r.minY)); p.addLine(to: CGPoint(x: r.minX + r.width * f, y: r.maxY)) }
         func h(_ f: CGFloat) { p.move(to: CGPoint(x: r.minX, y: r.minY + r.height * f)); p.addLine(to: CGPoint(x: r.maxX, y: r.minY + r.height * f)) }
-        switch guide {
+        switch self {
         case .thirds: [1.0 / 3, 2.0 / 3].forEach { v($0); h($0) }
         case .golden: [0.382, 0.618].forEach { v($0); h($0) }
         case .diagonal:
@@ -86,6 +107,110 @@ struct GuideOverlay: View {
         case .symmetry: v(0.5)
         }
         return p
+    }
+}
+
+/// Liner: composition lines over the whole viewfinder. Needs no network.
+struct LinerOverlay: View {
+    let kind: GuideKind
+
+    var body: some View {
+        Canvas { ctx, size in
+            ctx.stroke(kind.path(in: CGRect(origin: .zero, size: size)), with: .color(.orange),
+                       style: StrokeStyle(lineWidth: 1.5, dash: [6, 4]))
+        }
+        .allowsHitTesting(false)
+    }
+}
+
+/// Box around the subject the user picked.
+struct SubjectBox: View {
+    let rect: CGRect
+
+    var body: some View {
+        GeometryReader { geo in
+            RoundedRectangle(cornerRadius: 6).stroke(.yellow, lineWidth: 2)
+                .frame(width: rect.width * geo.size.width, height: rect.height * geo.size.height)
+                .position(x: rect.midX * geo.size.width, y: rect.midY * geo.size.height)
+        }
+        .allowsHitTesting(false)
+    }
+}
+
+/// Pro tips from the last scan.
+struct TipsCard: View {
+    let tips: [String]
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 4) {
+            ForEach(tips, id: \.self) { tip in
+                HStack(alignment: .firstTextBaseline, spacing: 6) {
+                    Image(systemName: "lightbulb").foregroundStyle(.yellow)
+                    Text(tip)
+                }
+            }
+        }
+        .font(.footnote)
+        .padding(10)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(.black.opacity(0.55), in: RoundedRectangle(cornerRadius: 12))
+        .padding(8)
+        .allowsHitTesting(false)
+    }
+}
+
+/// Camera pitch: green when the phone is upright, so verticals do not lean.
+struct AnglePill: View {
+    let pitch: Double
+    static let tolerance = 3.0
+
+    var body: some View {
+        let straight = abs(pitch) < Self.tolerance
+        Label(straight ? "Straight" : String(format: "%@ %.0f°", pitch > 0 ? "Up" : "Down", abs(pitch)),
+              systemImage: straight ? "checkmark" : (pitch > 0 ? "arrow.up" : "arrow.down"))
+            .font(.caption.weight(.semibold))
+            .padding(.horizontal, 10).padding(.vertical, 5)
+            .background(.black.opacity(0.55), in: Capsule())
+            .foregroundStyle(straight ? .green : .white)
+            .padding(8)
+            .allowsHitTesting(false)
+    }
+}
+
+/// Person / Auto / Background. Tap or drag; applies to the next scan.
+struct EmphasisSlider: View {
+    @Binding var value: Emphasis
+    private let step: CGFloat = 40
+
+    var body: some View {
+        let all = Emphasis.allCases
+        ZStack(alignment: .topTrailing) {
+            Rectangle().fill(.white.opacity(0.6))
+                .frame(width: 2, height: step * CGFloat(all.count - 1))
+                .padding(.top, step / 2).padding(.trailing, 6)
+            VStack(alignment: .trailing, spacing: 0) {
+                ForEach(all, id: \.self) { e in
+                    HStack(spacing: 8) {
+                        Text(e.title).font(.footnote.weight(.semibold))
+                        Circle().frame(width: value == e ? 14 : 8, height: value == e ? 14 : 8).frame(width: 14)
+                    }
+                    .foregroundStyle(value == e ? Color.yellow : .white)
+                    .frame(height: step)
+                }
+            }
+        }
+        .shadow(radius: 2)
+        .contentShape(Rectangle())
+        .gesture(DragGesture(minimumDistance: 0).onChanged { g in
+            value = all[min(max(Int(g.location.y / step), 0), all.count - 1)]
+        })
+        .accessibilityElement()
+        .accessibilityLabel("What to emphasize")
+        .accessibilityValue(value.title)
+        .accessibilityAdjustableAction { dir in
+            let i = all.firstIndex(of: value)! + (dir == .increment ? 1 : -1)
+            if all.indices.contains(i) { value = all[i] }
+        }
     }
 }
 

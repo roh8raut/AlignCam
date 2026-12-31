@@ -33,4 +33,14 @@ check(zoomed.aligned, "frame should be aligned after zooming in")
 // Frame bigger than view at minimum zoom: step back.
 check(run(frame: CGRect(x: -0.2, y: -0.2, width: 1.4, height: 1.4), zoom: 0.5).instruction == "Step back", "should step back")
 
+// Older answers have no exposure or tips; big EV values are clamped to ±2.
+let old = try! JSONDecoder().decode(CoachPlan.self, from: Data(#"{"shot":"a","instruction":"b","subject":[0,0,1,1],"frame":[0,0,1,1],"guide":"thirds"}"#.utf8))
+check(old.exposureEV == nil && old.tips == nil, "optional fields should decode as nil")
+let hot = try! JSONDecoder().decode(CoachPlan.self, from: Data(#"{"shot":"a","instruction":"b","subject":[0,0,1,1],"frame":[0,0,1,1],"guide":"thirds","exposure":-5}"#.utf8))
+check(hot.exposureEV == -2, "exposure should clamp to -2")
+
+check(old.filterKind == .none, "missing filter should be none")
+let warm = try! JSONDecoder().decode(CoachPlan.self, from: Data(#"{"shot":"a","instruction":"b","subject":[0,0,1,1],"frame":[0,0,1,1],"guide":"thirds","filter":"Warm"}"#.utf8))
+check(warm.filterKind == .warm, "filter name should map case-insensitively")
+
 print("Guidance checks passed")

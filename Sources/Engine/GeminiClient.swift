@@ -29,8 +29,30 @@ enum GeminiClient {
     - frame: the ideal framing. It MUST have the same aspect ratio as this image. A smaller box means zoom in.
       It may extend up to 20% outside the image if a wider view is better.
     - guide: composition guide used: thirds, golden, diagonal, center or symmetry.
+    - exposure: exposure compensation in EV from -2 to 2 that suits this scene (0 if it is already right).
+      Lower it for bright skies or highlights, raise it for dark or backlit subjects.
+    - tips: up to 3 tips a pro camera operator would give for THIS scene, max 12 words each.
+      Cover camera height or angle, light direction, and a composition rule (thirds, leading lines,
+      headroom, clean background, foreground depth, framing). No generic advice.
+    - filter: the filter that suits the scene's light and mood: \(PhotoFilter.allCases.map(\.rawValue).joined(separator: ", ")).
+      Use none if the natural look is best.
     Boxes are [ymin, xmin, ymax, xmax] normalized to 0-1000.
     """
+
+    /// Extra lines for what the user chose before scanning.
+    private static func extras(subject r: CGRect?, emphasis: Emphasis) -> String {
+        var s = ""
+        if let r {
+            let v = [r.minY, r.minX, r.maxY, r.maxX].map { Int($0 * 1000) }
+            s += "\nThe user picked the main subject. Use exactly this box as `subject`: \(v)."
+        }
+        switch emphasis {
+        case .person: s += "\nThe user wants the PERSON emphasized: make the person the subject and frame them prominently."
+        case .background: s += "\nThe user wants the BACKGROUND emphasized: frame the setting wide and keep any person small within it."
+        case .auto: break
+        }
+        return s
+    }
 
     /// Models this key can use for generateContent, e.g. "gemini-helium", "gemini-4-neon".
     static func listModels(key: String) async throws -> [String] {
@@ -55,7 +77,7 @@ enum GeminiClient {
         }.sorted()
     }
 
-    static func plan(jpeg: Data, key: String, model: String) async throws -> CoachPlan {
+    static func plan(jpeg: Data, key: String, model: String, subjectHint: CGRect? = nil, emphasis: Emphasis = .auto) async throws -> CoachPlan {
         let id = model.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !id.isEmpty,
               let path = id.addingPercentEncoding(withAllowedCharacters: .urlPathAllowed),
@@ -73,18 +95,21 @@ enum GeminiClient {
                     "subject": box,
                     "frame": box,
                     "guide": ["type": "STRING", "enum": GuideKind.allCases.map(\.rawValue)],
+                    "exposure": ["type": "NUMBER"],
+                    "tips": ["type": "ARRAY", "items": ["type": "STRING"]],
+                    "filter": ["type": "STRING", "enum": PhotoFilter.allCases.map(\.rawValue)],
                 ],
-                "required": ["shot", "instruction", "subject", "frame", "guide"],
+                "required": ["shot", "instruction", "subject", "frame", "guide", "exposure", "tips", "filter"],
             ],
         ]
         // Less thinking = faster scans. 2.x models use a token budget; newer ones use a level.
         config["thinkingConfig"] = id.hasPrefix("gemini-2") ? ["thinkingBudget": 0] : ["thinkingLevel": "low"]
 
-        var (data, code) = try await post(url: url, key: key, jpeg: jpeg, config: config)
+        var (data, code) = try await post(url: url, key: key, jpeg: jpeg, config: config, extra: extras(subject: subjectHint, emphasis: emphasis))
         if code == 400 {
             // Some models reject the thinking setting; retry once without it.
             config["thinkingConfig"] = nil
-            (data, code) = try await post(url: url, key: key, jpeg: jpeg, config: config)
+            (data, code) = try await post(url: url, key: key, jpeg: jpeg, config: config, extra: extras(subject: subjectHint, emphasis: emphasis))
         }
         guard code == 200 else { throw GeminiError.http(code) }
 
@@ -101,10 +126,10 @@ enum GeminiClient {
         return plan
     }
 
-    private static func post(url: URL, key: String, jpeg: Data, config: [String: Any]) async throws -> (Data, Int) {
+    private static func post(url: URL, key: String, jpeg: Data, config: [String: Any], extra: String) async throws -> (Data, Int) {
         let body: [String: Any] = [
             "contents": [["parts": [
-                ["text": prompt],
+                ["text": prompt + extra],
                 ["inline_data": ["mime_type": "image/jpeg", "data": jpeg.base64EncodedString()]],
             ]]],
             "generationConfig": config,

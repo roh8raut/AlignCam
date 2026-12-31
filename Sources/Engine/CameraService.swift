@@ -33,6 +33,13 @@ final class CameraService: NSObject, ObservableObject, @unchecked Sendable {
     /// Tracked subject, normalized to the viewfinder, origin top-left.
     @Published private(set) var trackedSubject: CGRect?
     @Published private(set) var trackingLost = false
+    /// Exposure compensation in EV applied to the camera.
+    @Published private(set) var exposureBias: Float = 0
+    @Published private(set) var filter: PhotoFilter = .none
+    /// Layer that shows the filtered live frames. Set by the preview view.
+    weak var filterLayer: CALayer?
+    /// Copy of `filter` for the frame and photo queues.
+    private var activeFilter: PhotoFilter = .none
 
     let session = AVCaptureSession()
     private let sessionQueue = DispatchQueue(label: "aligncam.session")
@@ -55,6 +62,7 @@ final class CameraService: NSObject, ObservableObject, @unchecked Sendable {
     private var lastTrack = CMTime.zero
     private var lowConfidence = 0
     private var snapshotHandler: ((Data?) -> Void)?
+    private var pendingPick: (point: CGPoint, done: (CGRect) -> Void)?
 
     // MARK: Session
 
@@ -145,6 +153,29 @@ final class CameraService: NSObject, ObservableObject, @unchecked Sendable {
         }
     }
 
+    func setExposureBias(_ ev: Float) {
+        sessionQueue.async {
+            guard let d = self.device, (try? d.lockForConfiguration()) != nil else { return }
+            let v = max(d.minExposureTargetBias, min(ev, d.maxExposureTargetBias))
+            d.setExposureTargetBias(v)
+            d.unlockForConfiguration()
+            self.main { self.exposureBias = v }
+        }
+    }
+
+    func setFilter(_ f: PhotoFilter) {
+        filter = f
+        activeFilter = f
+        if f == .none { filterLayer?.contents = nil }
+    }
+
+    /// Photo data with the current filter baked in.
+    private func filtered(_ data: Data) -> Data {
+        guard activeFilter != .none, let img = CIImage(data: data, options: [.applyOrientationProperty: true]) else { return data }
+        let space = img.colorSpace ?? CGColorSpace(name: CGColorSpace.sRGB)!
+        return ciContext.heifRepresentation(of: activeFilter.apply(to: img), format: .RGBA8, colorSpace: space, options: [:]) ?? data
+    }
+
     // MARK: Scan snapshot and tracking
 
     /// Small JPEG (768 px wide, quality 0.7) of the next frame, for Gemini.
@@ -161,6 +192,26 @@ final class CameraService: NSObject, ObservableObject, @unchecked Sendable {
                 h(nil)
             }
         }
+    }
+
+    /// Finds the object at `point` (normalized, origin top-left) in the next frame and returns its box on main.
+    func pickSubject(at point: CGPoint, done: @escaping (CGRect) -> Void) {
+        videoQueue.async { self.pendingPick = (point, { rect in self.main { done(rect) } }) }
+    }
+
+    /// Smallest salient object under `p`; a box around `p` when Vision finds none.
+    private static func subjectBox(at p: CGPoint, in buffer: CVPixelBuffer) -> CGRect {
+        let req = VNGenerateObjectnessBasedSaliencyImageRequest()
+        try? VNImageRequestHandler(cvPixelBuffer: buffer, orientation: .up).perform([req])
+        let boxes = (req.results?.first?.salientObjects ?? []).map {
+            CGRect(x: $0.boundingBox.minX, y: 1 - $0.boundingBox.maxY, width: $0.boundingBox.width, height: $0.boundingBox.height)
+        }
+        // A box covering most of the frame is not a subject.
+        if let hit = boxes.filter({ $0.contains(p) && $0.width * $0.height < 0.8 }).min(by: { $0.width * $0.height < $1.width * $1.height }) {
+            return hit
+        }
+        let s: CGFloat = 0.3
+        return CGRect(x: min(max(p.x - s / 2, 0), 1 - s), y: min(max(p.y - s / 2, 0), 1 - s), width: s, height: s)
     }
 
     /// Starts Vision tracking of `rect` (normalized, origin top-left).
@@ -309,6 +360,18 @@ extension CameraService: AVCaptureVideoDataOutputSampleBufferDelegate {
             handler(makeJPEG(buffer))
         }
 
+        if let pick = pendingPick {
+            pendingPick = nil
+            pick.done(Self.subjectBox(at: pick.point, in: buffer))
+        }
+
+        if activeFilter != .none, let layer = filterLayer {
+            let src = CIImage(cvPixelBuffer: buffer)
+            let scaled = src.transformed(by: CGAffineTransform(scaleX: min(1, 1080 / src.extent.width), y: min(1, 1080 / src.extent.width)))
+            let out = activeFilter.apply(to: scaled)
+            if let cg = ciContext.createCGImage(out, from: scaled.extent) { DispatchQueue.main.async { layer.contents = cg } }
+        }
+
         // Track at ~10 fps to save battery.
         guard let req = trackRequest else { return }
         let t = CMSampleBufferGetPresentationTimeStamp(sampleBuffer)
@@ -354,7 +417,7 @@ extension CameraService: AVCapturePhotoCaptureDelegate {
         let handler = photoHandler
         photoHandler = nil
         let result: Result<Data, Error>
-        if let error { result = .failure(error) } else if let data = photo.fileDataRepresentation() { result = .success(data) } else {
+        if let error { result = .failure(error) } else if let data = photo.fileDataRepresentation() { result = .success(filtered(data)) } else {
             result = .failure(CameraError.captureFailed)
         }
         main { handler?(result) }

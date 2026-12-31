@@ -11,6 +11,17 @@ An iPhone camera that tells you how to frame the shot. Point it at anything, tap
 2. `VNTrackObjectRequest` tracks the subject at about 10 fps. The target frame moves and scales with it.
 3. `Guidance.compute` turns the target frame into one instruction: zoom out, move or tilt, zoom in, or "take the shot". **Zoom to N×** applies the zoom for you.
 
+## Tools
+
+- **Liner** (no network): tap to draw composition lines on the live view. After a scan, the first tap uses the scan's guide, then it cycles thirds, golden, diagonal, center, symmetry, off.
+- **Double-tap a subject** to make it the main subject. A yellow box tracks it, the camera focuses on it, and the next scan builds the frame around it. Double-tap it again to clear.
+- **Green frame**: the angle is good. After a scan it means framed and level. With Liner on and no scan it means the phone is level.
+- **Exposure chip**: after a scan, tap to apply Gemini's suggested EV. Tap again to reset.
+- **Angle**: toggle a pill that shows how far the camera points up or down. It turns green within 3°, so vertical lines stay straight. While it is on, the green frame also needs the phone upright.
+- **Person / Auto / Background** slider (right edge, before a scan): tap or drag to tell the next scan what to emphasize.
+- **Filter chip**: after a scan, tap to apply Gemini's filter (vivid, warm, cool, film, fade, mono, noir) to the live view and the saved photo. Tap again to undo. Photo mode only. Clearing the scan removes the filter and the exposure change.
+- **Tips**: up to 3 camera-operator tips for the scene (angle, light, composition rule). The bulb button hides them.
+
 ## Get a Gemini API key
 
 A Gemini app subscription (Plus, Advanced or Pro) does **not** include API access. Create a free key at <https://aistudio.google.com/apikey>. In the app, open **Settings** (gear), paste the key and tap **Load models** to pick any model your key can use. The default is `gemini-helium` (fast, free tier). `gemini-3.5-flash-lite` is the fastest; `gemini-4-neon` and `gemini-4-carbon` give the best advice but are slower. The key is stored in the iOS Keychain on the phone only.

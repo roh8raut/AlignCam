@@ -5,6 +5,10 @@ import Foundation
 final class Coach: ObservableObject {
     @Published private(set) var plan: CoachPlan?
     @Published private(set) var scanSubject: CGRect?
+    /// Subject the user picked by double-tap. Sent to Gemini with the next scan.
+    @Published var userSubject: CGRect?
+    /// Applies to the next scan.
+    @Published var emphasis: Emphasis = .auto
     @Published private(set) var isScanning = false
     @Published var error: String?
 
@@ -18,7 +22,7 @@ final class Coach: ObservableObject {
         defer { isScanning = false }
         do {
             let jpeg = try await camera.snapshotJPEG()
-            let result = try await GeminiClient.plan(jpeg: jpeg, key: key, model: model)
+            let result = try await GeminiClient.plan(jpeg: jpeg, key: key, model: model, subjectHint: userSubject, emphasis: emphasis)
             guard let subject = result.subjectRect else { throw GeminiError.badResponse }
             plan = result
             scanSubject = subject
@@ -31,6 +35,10 @@ final class Coach: ObservableObject {
     func clear(camera: CameraService) {
         plan = nil
         scanSubject = nil
+        userSubject = nil
         camera.stopTracking()
+        // The suggestions that came with the plan go with it.
+        camera.setFilter(.none)
+        camera.setExposureBias(0)
     }
 }

@@ -4,6 +4,22 @@ import Foundation
 /// Composition guide drawn inside the suggested frame.
 enum GuideKind: String, CaseIterable {
     case thirds, golden, diagonal, center, symmetry
+
+    var title: String { rawValue.capitalized }
+}
+
+/// What the user wants the next scan to favor.
+enum Emphasis: String, CaseIterable {
+    case person, auto, background
+
+    var title: String { rawValue.capitalized }
+}
+
+/// Filters Gemini can suggest. The Core Image recipes live in PhotoFilter.swift.
+enum PhotoFilter: String, CaseIterable {
+    case none, vivid, warm, cool, film, fade, mono, noir
+
+    var title: String { rawValue.capitalized }
 }
 
 /// Gemini's answer for one scan. Boxes are [ymin, xmin, ymax, xmax] on a 0...1000 scale, origin top-left.
@@ -13,10 +29,18 @@ struct CoachPlan: Codable, Equatable {
     var subject: [Double]
     var frame: [Double]
     var guide: String
+    /// Suggested exposure compensation in EV. Absent in older answers.
+    var exposure: Double?
+    /// Short pro tips about angle, light and composition.
+    var tips: [String]?
+    /// Suggested PhotoFilter.
+    var filter: String?
 
     var subjectRect: CGRect? { Self.rect(subject) }
     var frameRect: CGRect? { Self.rect(frame) }
     var guideKind: GuideKind { GuideKind(rawValue: guide.lowercased()) ?? .thirds }
+    var filterKind: PhotoFilter { PhotoFilter(rawValue: filter?.lowercased() ?? "") ?? .none }
+    var exposureEV: Double? { exposure.map { min(max($0, -2), 2) } }
 
     private static func rect(_ a: [Double]) -> CGRect? {
         guard a.count == 4 else { return nil }

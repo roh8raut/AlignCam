@@ -13,6 +13,9 @@ struct CameraView: View {
     @State private var thumbnail: UIImage?
     @State private var shots = 0
     @State private var banner: String?
+    @State private var liner: GuideKind?
+    @State private var showTips = true
+    @State private var showAngle = false
 
     private var guidance: Guidance? {
         guard let plan = coach.plan, let frame = plan.frameRect, let s0 = coach.scanSubject,
@@ -22,7 +25,12 @@ struct CameraView: View {
     }
 
     private var isLevel: Bool { motion.isFlat || abs(motion.roll) < LevelLine.tolerance }
-    private var isReady: Bool { (guidance?.aligned ?? false) && isLevel }
+    /// Green means the angle is good: framed and level after a scan, or level with Liner lines on.
+    private var isUpright: Bool { !showAngle || motion.isFlat || abs(motion.pitch) < AnglePill.tolerance }
+    private var isReady: Bool {
+        if coach.plan == nil { return liner != nil && !motion.isFlat && isLevel && isUpright }
+        return (guidance?.aligned ?? false) && isLevel && isUpright
+    }
 
     private var instruction: String {
         if coach.isScanning { return "Reading the scene…" }
@@ -30,6 +38,7 @@ struct CameraView: View {
         if camera.trackingLost { return "Lost the subject. Tap Scan again" }
         guard let g = guidance else { return "Hold steady…" }
         if g.aligned && !isLevel { return motion.roll > 0 ? "Rotate phone left to level" : "Rotate phone right to level" }
+        if g.aligned && !isUpright { return motion.pitch > 0 ? "Tilt phone down to straighten" : "Tilt phone up to straighten" }
         return g.instruction
     }
 
@@ -60,6 +69,7 @@ struct CameraView: View {
             instructionBlock
             Spacer(minLength: 0)
             zoomRow
+            toolsRow
             modePicker
             controls
         }
@@ -93,12 +103,25 @@ struct CameraView: View {
     private var viewfinder: some View {
         GeometryReader { geo in
             ZStack {
-                CameraPreview(session: camera.session)
+                CameraPreview(session: camera.session, service: camera, filtering: camera.filter != .none)
+                if let liner { LinerOverlay(kind: liner) }
                 if let g = guidance, let plan = coach.plan {
                     GuideOverlay(guidance: isReady ? g : Guidance(target: g.target, instruction: g.instruction, aligned: false, zoomTo: g.zoomTo),
                                  subject: camera.trackedSubject, guide: plan.guideKind)
                 }
+                if coach.plan == nil, let s = camera.trackedSubject { SubjectBox(rect: s) }
                 if !motion.isFlat { LevelLine(roll: motion.roll) }
+                if showAngle, !motion.isFlat {
+                    AnglePill(pitch: motion.pitch).frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+                }
+                if coach.plan == nil, !coach.isScanning {
+                    EmphasisSlider(value: $coach.emphasis)
+                        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .trailing)
+                        .padding(.trailing, 12)
+                }
+                if showTips, let tips = coach.plan?.tips, !tips.isEmpty {
+                    TipsCard(tips: Array(tips.prefix(3))).frame(maxHeight: .infinity, alignment: .bottom)
+                }
                 if let p = focusPoint {
                     RoundedRectangle(cornerRadius: 4).stroke(.yellow, lineWidth: 1.5)
                         .frame(width: 64, height: 64).position(p).allowsHitTesting(false)
@@ -108,6 +131,9 @@ struct CameraView: View {
                 }
             }
             .contentShape(Rectangle())
+            .onTapGesture(count: 2) { location in
+                pickSubject(CGPoint(x: location.x / geo.size.width, y: location.y / geo.size.height))
+            }
             .onTapGesture { location in
                 camera.focus(at: CGPoint(x: location.x / geo.size.width, y: location.y / geo.size.height))
                 focusPoint = location
@@ -182,6 +208,75 @@ struct CameraView: View {
             }
         }
         .padding(.vertical, 8)
+    }
+
+    private var toolsRow: some View {
+        ScrollView(.horizontal, showsIndicators: false) {
+            HStack(spacing: 8) {
+                chip(liner?.title ?? "Liner", icon: "square.grid.3x3", on: liner != nil) { liner = nextLiner() }
+                    .accessibilityLabel("Composition lines")
+                chip("Angle", icon: "level", on: showAngle) { showAngle.toggle() }
+                    .accessibilityLabel("Angle guide")
+                if let ev = coach.plan?.exposureEV, abs(ev) >= 0.3 {
+                    let applied = abs(Double(camera.exposureBias) - ev) < 0.05
+                    suggestion("Exposure \(String(format: "%+.1f", ev))", applied: applied) { camera.setExposureBias(applied ? 0 : Float(ev)) }
+                }
+                if let f = coach.plan?.filterKind, f != .none, camera.mode == .photo {
+                    let applied = camera.filter == f
+                    suggestion("Filter \(f.title)", applied: applied) { camera.setFilter(applied ? .none : f) }
+                }
+                if let tips = coach.plan?.tips, !tips.isEmpty {
+                    chip("Tips", icon: showTips ? "lightbulb.fill" : "lightbulb", on: showTips) { showTips.toggle() }
+                }
+            }
+            .padding(.horizontal)
+        }
+        .padding(.bottom, 6)
+    }
+
+    private func chip(_ title: String, icon: String, on: Bool, action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            Label(title, systemImage: icon)
+                .font(.caption.weight(.semibold))
+                .padding(.horizontal, 12).frame(height: 34)
+                .background(.ultraThinMaterial, in: Capsule())
+                .foregroundStyle(on ? .orange : .white)
+        }
+    }
+
+    /// Gemini's suggestion: yellow until applied, then a check. Tap again to undo.
+    private func suggestion(_ title: String, applied: Bool, action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            Label(title, systemImage: applied ? "checkmark" : "wand.and.stars")
+                .font(.caption.weight(.semibold))
+                .padding(.horizontal, 12).frame(height: 34)
+                .background(applied ? AnyShapeStyle(.ultraThinMaterial) : AnyShapeStyle(Color.yellow.opacity(0.9)), in: Capsule())
+                .foregroundStyle(applied ? .white : .black)
+        }
+        .accessibilityLabel(applied ? "Undo \(title)" : "Apply \(title)")
+    }
+
+    /// Off, then the scan's guide first, then the rest in turn.
+    private func nextLiner() -> GuideKind? {
+        guard let current = liner else { return coach.plan?.guideKind ?? .thirds }
+        let all = GuideKind.allCases
+        let next = all.index(after: all.firstIndex(of: current)!)
+        return next < all.endIndex ? all[next] : nil
+    }
+
+    /// Double-tap picks the subject under the finger. Double-tap it again to clear.
+    private func pickSubject(_ p: CGPoint) {
+        if let s = camera.trackedSubject, coach.userSubject != nil, s.contains(p) {
+            coach.userSubject = nil
+            if coach.plan == nil { camera.stopTracking() }
+            return
+        }
+        coach.clear(camera: camera)
+        camera.focus(at: p)
+        camera.pickSubject(at: p) { rect in
+            coach.userSubject = rect
+            camera.startTracking(rect)
+        }
     }
 
     private var zoomStops: [CGFloat] {
