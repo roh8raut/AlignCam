@@ -61,17 +61,22 @@ struct CameraView: View {
         .sensoryFeedback(.impact(weight: .medium), trigger: shots)
     }
 
+    /// Like the system camera, in photo and video: the preview spans the full width and the controls sit over its lower part.
     private var content: some View {
-        VStack(spacing: 0) {
-            topBar
-            Spacer(minLength: 0)
-            viewfinder
-            instructionBlock
-            Spacer(minLength: 0)
-            zoomRow
-            toolsRow
-            modePicker
-            controls
+        ZStack(alignment: .bottom) {
+            VStack(spacing: 0) {
+                topBar
+                viewfinder
+                Spacer(minLength: 0)
+            }
+            VStack(spacing: 0) {
+                instructionBlock
+                zoomRow
+                toolsRow
+                modePicker
+                controls
+            }
+            .background(LinearGradient(colors: [.clear, .black.opacity(0.8)], startPoint: .top, endPoint: .bottom))
         }
         .overlay(alignment: .top) { bannerView }
     }
