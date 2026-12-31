@@ -161,6 +161,44 @@ struct LinerOverlay: View {
     }
 }
 
+/// Arrow showing the camera move for video.
+struct MoveArrow: View {
+    let kind: CameraMove
+
+    var body: some View {
+        Canvas { ctx, size in
+            func pt(_ x: CGFloat, _ y: CGFloat) -> CGPoint { CGPoint(x: x * size.width, y: y * size.height) }
+            func arrow(_ a: CGPoint, _ b: CGPoint) {
+                let ang = atan2(b.y - a.y, b.x - a.x)
+                var p = Path()
+                p.move(to: a); p.addLine(to: b)
+                for d in [CGFloat.pi * 0.85, -CGFloat.pi * 0.85] {
+                    p.move(to: b); p.addLine(to: CGPoint(x: b.x + 16 * cos(ang + d), y: b.y + 16 * sin(ang + d)))
+                }
+                ctx.stroke(p, with: .color(.yellow), style: StrokeStyle(lineWidth: 4, lineCap: .round, lineJoin: .round))
+            }
+            switch kind {
+            case .hold: break
+            case .panRight: arrow(pt(0.2, 0.5), pt(0.8, 0.5))
+            case .panLeft: arrow(pt(0.8, 0.5), pt(0.2, 0.5))
+            case .tiltUp: arrow(pt(0.5, 0.75), pt(0.5, 0.25))
+            case .tiltDown: arrow(pt(0.5, 0.25), pt(0.5, 0.75))
+            case .pushIn:
+                for (x, y) in [(0.2, 0.3), (0.8, 0.3), (0.2, 0.7), (0.8, 0.7)] { arrow(pt(x, y), pt(0.5 + (x - 0.5) * 0.45, 0.5 + (y - 0.5) * 0.45)) }
+            case .pullOut:
+                for (x, y) in [(0.2, 0.3), (0.8, 0.3), (0.2, 0.7), (0.8, 0.7)] { arrow(pt(0.5 + (x - 0.5) * 0.45, 0.5 + (y - 0.5) * 0.45), pt(x, y)) }
+            }
+        }
+        .overlay(alignment: .center) {
+            Text(kind.title).font(.footnote.weight(.semibold))
+                .padding(.horizontal, 10).padding(.vertical, 4)
+                .background(.black.opacity(0.6), in: Capsule())
+                .offset(y: kind == .panRight || kind == .panLeft ? 24 : 0)
+        }
+        .allowsHitTesting(false)
+    }
+}
+
 /// Box around the subject the user picked.
 struct SubjectBox: View {
     let rect: CGRect

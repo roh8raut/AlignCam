@@ -43,8 +43,19 @@ enum GeminiClient {
     """
 
     /// Extra lines for what the user chose before scanning.
-    private static func extras(subject r: CGRect?, emphasis: Emphasis) -> String {
+    private static func extras(subject r: CGRect?, emphasis: Emphasis, video: Bool) -> String {
         var s = ""
+        if video {
+            s += """
+
+            This is for VIDEO. The user starts recording on `frame`, then moves the phone. So `frame` is the START framing.
+            - move: the one camera move that suits the scene: pan_right, pan_left, tilt_up, tilt_down, push_in, pull_out, or hold for a still shot.
+              Prefer pan_right (left to right) unless the scene clearly suits another move.
+            - Place the subject so the move reveals the scene. For pan_right, start with the subject on the left third.
+            - instruction: how to do the move (speed, path), max 10 words.
+            - tips: steadiness and motion tips for THIS scene (elbows in, slow pan, walk on heels), max 12 words each.
+            """
+        }
         if let r {
             let v = [r.minY, r.minX, r.maxY, r.maxX].map { Int($0 * 1000) }
             s += "\nThe user picked the main subject. Use exactly this box as `subject`: \(v)."
@@ -80,7 +91,7 @@ enum GeminiClient {
         }.sorted()
     }
 
-    static func plan(jpeg: Data, key: String, model: String, subjectHint: CGRect? = nil, emphasis: Emphasis = .auto) async throws -> CoachPlan {
+    static func plan(jpeg: Data, key: String, model: String, subjectHint: CGRect? = nil, emphasis: Emphasis = .auto, video: Bool = false) async throws -> CoachPlan {
         let id = model.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !id.isEmpty,
               let path = id.addingPercentEncoding(withAllowedCharacters: .urlPathAllowed),
@@ -101,6 +112,7 @@ enum GeminiClient {
                     "exposure": ["type": "NUMBER"],
                     "tips": ["type": "ARRAY", "items": ["type": "STRING"]],
                     "filter": ["type": "STRING", "enum": PhotoFilter.allCases.map(\.rawValue)],
+                    "move": ["type": "STRING", "enum": CameraMove.allCases.map(\.rawValue)],
                 ],
                 "required": ["shot", "instruction", "subject", "frame", "guide", "exposure", "tips", "filter"],
             ],
@@ -108,11 +120,11 @@ enum GeminiClient {
         // Less thinking = faster scans. 2.x models use a token budget; newer ones use a level.
         config["thinkingConfig"] = id.hasPrefix("gemini-2") ? ["thinkingBudget": 0] : ["thinkingLevel": "low"]
 
-        var (data, code) = try await post(url: url, key: key, jpeg: jpeg, config: config, extra: extras(subject: subjectHint, emphasis: emphasis))
+        var (data, code) = try await post(url: url, key: key, jpeg: jpeg, config: config, extra: extras(subject: subjectHint, emphasis: emphasis, video: video))
         if code == 400 {
             // Some models reject the thinking setting; retry once without it.
             config["thinkingConfig"] = nil
-            (data, code) = try await post(url: url, key: key, jpeg: jpeg, config: config, extra: extras(subject: subjectHint, emphasis: emphasis))
+            (data, code) = try await post(url: url, key: key, jpeg: jpeg, config: config, extra: extras(subject: subjectHint, emphasis: emphasis, video: video))
         }
         guard code == 200 else { throw GeminiError.http(code) }
 

@@ -110,7 +110,8 @@ struct CameraView: View {
             ZStack {
                 CameraPreview(session: camera.session, service: camera, filtering: camera.filter != .none)
                 if let liner { LinerOverlay(kind: liner) }
-                if let g = guidance, let plan = coach.plan {
+                if camera.mode == .video, camera.recordingSince == nil, let m = coach.plan?.moveKind, m != .hold { MoveArrow(kind: m) }
+                if camera.recordingSince == nil, let g = guidance, let plan = coach.plan {
                     GuideOverlay(guidance: isReady ? g : Guidance(target: g.target, instruction: g.instruction, aligned: false, zoomTo: g.zoomTo),
                                  subject: camera.trackedSubject, guide: plan.guideKind)
                 }
@@ -131,7 +132,7 @@ struct CameraView: View {
                     RoundedRectangle(cornerRadius: 4).stroke(.yellow, lineWidth: 1.5)
                         .frame(width: 64, height: 64).position(p).allowsHitTesting(false)
                 }
-                if isReady {
+                if isReady, camera.recordingSince == nil {
                     RoundedRectangle(cornerRadius: 2).stroke(.green, lineWidth: 3).allowsHitTesting(false)
                 }
             }

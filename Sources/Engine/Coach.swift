@@ -22,7 +22,7 @@ final class Coach: ObservableObject {
         defer { isScanning = false }
         do {
             let jpeg = try await camera.snapshotJPEG()
-            let result = try await GeminiClient.plan(jpeg: jpeg, key: key, model: model, subjectHint: userSubject, emphasis: emphasis)
+            let result = try await GeminiClient.plan(jpeg: jpeg, key: key, model: model, subjectHint: userSubject, emphasis: emphasis, video: camera.mode == .video)
             guard let subject = result.subjectRect else { throw GeminiError.badResponse }
             plan = result
             scanSubject = subject

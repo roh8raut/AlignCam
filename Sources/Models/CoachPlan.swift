@@ -8,6 +8,23 @@ enum GuideKind: String, CaseIterable {
     var title: String { rawValue.capitalized }
 }
 
+/// Camera move Gemini suggests for video. The user starts recording on the start framing, then makes the move.
+enum CameraMove: String, CaseIterable {
+    case hold, panRight = "pan_right", panLeft = "pan_left", tiltUp = "tilt_up", tiltDown = "tilt_down", pushIn = "push_in", pullOut = "pull_out"
+
+    var title: String {
+        switch self {
+        case .hold: "Hold steady"
+        case .panRight: "Pan left to right"
+        case .panLeft: "Pan right to left"
+        case .tiltUp: "Tilt up"
+        case .tiltDown: "Tilt down"
+        case .pushIn: "Move in"
+        case .pullOut: "Move out"
+        }
+    }
+}
+
 /// What the user wants the next scan to favor.
 enum Emphasis: String, CaseIterable {
     case person, auto, background
@@ -35,11 +52,14 @@ struct CoachPlan: Codable, Equatable {
     var tips: [String]?
     /// Suggested PhotoFilter.
     var filter: String?
+    /// Suggested CameraMove. Video scans only.
+    var move: String?
 
     var subjectRect: CGRect? { Self.rect(subject) }
     var frameRect: CGRect? { Self.rect(frame) }
     var guideKind: GuideKind { GuideKind(rawValue: guide.lowercased()) ?? .thirds }
     var filterKind: PhotoFilter { PhotoFilter(rawValue: filter?.lowercased() ?? "") ?? .none }
+    var moveKind: CameraMove { CameraMove(rawValue: move?.lowercased() ?? "") ?? .hold }
     var exposureEV: Double? { exposure.map { min(max($0, -2), 2) } }
 
     private static func rect(_ a: [Double]) -> CGRect? {
