@@ -28,7 +28,10 @@ enum GeminiClient {
     - subject: bounding box of the main subject.
     - frame: the ideal framing. It MUST have the same aspect ratio as this image. A smaller box means zoom in.
       It may extend up to 20% outside the image if a wider view is better.
-    - guide: composition guide used: thirds, golden, diagonal, center or symmetry.
+    - guide: the one composition rule that fits THIS scene best. Judge it from the image:
+      thirds for general scenes with a subject off center, golden (spiral) for a subject with a clear curve or a
+      focal point with space to flow into, diagonal for strong leading lines or slanted structures, center for a
+      single bold subject or a tunnel, symmetry for reflections and mirrored architecture.
     - exposure: exposure compensation in EV from -2 to 2 that suits this scene (0 if it is already right).
       Lower it for bright skies or highlights, raise it for dark or backlit subjects.
     - tips: up to 3 tips a pro camera operator would give for THIS scene, max 12 words each.

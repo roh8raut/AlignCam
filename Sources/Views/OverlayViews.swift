@@ -99,12 +99,50 @@ extension GuideKind {
         func h(_ f: CGFloat) { p.move(to: CGPoint(x: r.minX, y: r.minY + r.height * f)); p.addLine(to: CGPoint(x: r.maxX, y: r.minY + r.height * f)) }
         switch self {
         case .thirds: [1.0 / 3, 2.0 / 3].forEach { v($0); h($0) }
-        case .golden: [0.382, 0.618].forEach { v($0); h($0) }
+        case .golden: p = Self.spiral(in: r)
         case .diagonal:
             p.move(to: CGPoint(x: r.minX, y: r.minY)); p.addLine(to: CGPoint(x: r.maxX, y: r.maxY))
             p.move(to: CGPoint(x: r.maxX, y: r.minY)); p.addLine(to: CGPoint(x: r.minX, y: r.maxY))
         case .center: v(0.5); h(0.5)
         case .symmetry: v(0.5)
+        }
+        return p
+    }
+
+    /// Golden spiral: nested golden splits with a quarter ellipse in each piece. Pieces cycle left, top, right, bottom.
+    private static func spiral(in r: CGRect) -> Path {
+        var p = Path()
+        var c = r
+        let f: CGFloat = 0.618
+        var side = r.width >= r.height ? 0 : 1
+        for _ in 0..<8 {
+            let q: CGRect, S: CGPoint, C: CGPoint, E: CGPoint
+            switch side {
+            case 0:
+                q = CGRect(x: c.minX, y: c.minY, width: c.width * f, height: c.height)
+                S = CGPoint(x: q.minX, y: q.maxY); C = CGPoint(x: q.maxX, y: q.maxY); E = CGPoint(x: q.maxX, y: q.minY)
+                c = CGRect(x: q.maxX, y: c.minY, width: c.width - q.width, height: c.height)
+            case 1:
+                q = CGRect(x: c.minX, y: c.minY, width: c.width, height: c.height * f)
+                S = CGPoint(x: q.minX, y: q.minY); C = CGPoint(x: q.minX, y: q.maxY); E = CGPoint(x: q.maxX, y: q.maxY)
+                c = CGRect(x: c.minX, y: q.maxY, width: c.width, height: c.height - q.height)
+            case 2:
+                q = CGRect(x: c.maxX - c.width * f, y: c.minY, width: c.width * f, height: c.height)
+                S = CGPoint(x: q.maxX, y: q.minY); C = CGPoint(x: q.minX, y: q.minY); E = CGPoint(x: q.minX, y: q.maxY)
+                c = CGRect(x: c.minX, y: c.minY, width: c.width - q.width, height: c.height)
+            default:
+                q = CGRect(x: c.minX, y: c.maxY - c.height * f, width: c.width, height: c.height * f)
+                S = CGPoint(x: q.maxX, y: q.maxY); C = CGPoint(x: q.maxX, y: q.minY); E = CGPoint(x: q.minX, y: q.minY)
+                c = CGRect(x: c.minX, y: c.minY, width: c.width, height: c.height - q.height)
+            }
+            p.addRect(q)
+            for i in 0...24 {
+                let t = CGFloat(i) / 24 * .pi / 2
+                let pt = CGPoint(x: C.x + (S.x - C.x) * cos(t) + (E.x - C.x) * sin(t),
+                                 y: C.y + (S.y - C.y) * cos(t) + (E.y - C.y) * sin(t))
+                if i == 0 { p.move(to: pt) } else { p.addLine(to: pt) }
+            }
+            side = (side + 1) % 4
         }
         return p
     }
